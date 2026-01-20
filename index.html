@@ -1,0 +1,392 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <title>3D 1v1 Builder - HTML5 Game</title>
+  <style>
+    body { 
+      margin: 0; 
+      overflow: hidden; 
+      background: #000;
+      font-family: Arial, sans-serif;
+    }
+    #ui {
+      position: absolute;
+      top: 10px;
+      left: 10px;
+      color: white;
+      background: rgba(0,0,0,0.7);
+      padding: 15px;
+      border-radius: 10px;
+      max-width: 300px;
+    }
+    #crosshair {
+      position: absolute;
+      top: 50%;
+      left: 50%;
+      width: 20px;
+      height: 20px;
+      margin: -10px 0 0 -10px;
+      pointer-events: none;
+      color: lime;
+    }
+    #keybinds {
+      position: absolute;
+      bottom: 10px;
+      left: 10px;
+      color: #ccc;
+      font-size: 12px;
+    }
+    canvas { display: block; }
+    input { 
+      background: #333; 
+      color: white; 
+      border: 1px solid #555; 
+      padding: 5px; 
+      margin: 2px;
+      border-radius: 3px;
+    }
+  </style>
+</head>
+<body>
+  <div id="crosshair">+</div>
+  
+  <div id="ui">
+    <h3>3D 1v1 Builder</h3>
+    <div>Player 1: <span id="p1hp">100</span>hp | <span id="p1score">0</span></div>
+    <div>Player 2: <span id="p2hp">100</span>hp | <span id="p2score">0</span></div>
+    <div id="mode">Mode: BUILD</div>
+    <button onclick="switchPlayer()">Switch Player</button>
+    <br><label>Build Key: <input id="buildKey" value="Q" maxlength="1"></label>
+    <label>Edit Key: <input id="editKey" value="E" maxlength="1"></label>
+  </div>
+
+  <div id="keybinds">
+    WASD: Move | Mouse: Look/Shoot | SPACE: Jump | 
+    <span id="buildInfo">Q: Build</span> | 
+    <span id="editInfo">E: Edit</span> | 
+    F: Switch Player
+  </div>
+
+  <!-- Three.js CDN -->
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+  
+  <script>
+    // ======================== GAME STATE ========================
+    let scene, camera, renderer, player1, player2, activePlayer = 0;
+    let keys = {}, pointerLocked = false;
+    let blocks = [], bullets = [];
+    let buildMode = true, editMode = false;
+    let mouseX = 0, mouseY = 0;
+    
+    // Keybinds (changeable)
+    let keybinds = {
+      forward: 'w', back: 's', left: 'a', right: 'd',
+      jump: ' ', build: 'q', edit: 'e', switch: 'f'
+    };
+
+    const players = [
+      { x: -5, z: -5, hp: 100, score: 0, velY: 0, onGround: false },
+      { x: 5, z: 5, hp: 100, score: 0, velY: 0, onGround: false }
+    ];
+
+    // ======================== INIT ========================
+    function init() {
+      // Scene
+      scene = new THREE.Scene();
+      scene.fog = new THREE.Fog(0x222222, 20, 100);
+      
+      // Camera
+      camera = new THREE.PerspectiveCamera(75, window.innerWidth / window.innerHeight, 0.1, 1000);
+      camera.position.set(0, 1.8, 0);
+      
+      // Renderer
+      renderer = new THREE.WebGLRenderer({ antialias: true });
+      renderer.setSize(window.innerWidth, window.innerHeight);
+      renderer.shadowMap.enabled = true;
+      renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+      document.body.appendChild(renderer.domElement);
+      
+      // Lighting
+      const ambient = new THREE.AmbientLight(0x404040, 0.4);
+      scene.add(ambient);
+      const sun = new THREE.DirectionalLight(0xffffff, 0.8);
+      sun.position.set(50, 50, 50);
+      sun.castShadow = true;
+      sun.shadow.mapSize.width = 2048;
+      sun.shadow.mapSize.height = 2048;
+      scene.add(sun);
+      
+      // Floor
+      const floorGeo = new THREE.PlaneGeometry(100, 100);
+      const floorMat = new THREE.MeshLambertMaterial({ color: 0x444444 });
+      const floor = new THREE.Mesh(floorGeo, floorMat);
+      floor.rotation.x = -Math.PI / 2;
+      floor.receiveShadow = true;
+      scene.add(floor);
+      
+      // Grid helper
+      const grid = new THREE.GridHelper(50, 50, 0x444444, 0x222222);
+      scene.add(grid);
+      
+      // Build preview block
+      window.buildPreview = new THREE.Mesh(
+        new THREE.BoxGeometry(1, 1, 1),
+        new THREE.MeshBasicMaterial({ color: 0x00ff00, wireframe: true })
+      );
+      buildPreview.scale.set(0.9, 0.9, 0.9);
+      scene.add(buildPreview);
+      
+      // Event listeners
+      document.addEventListener('keydown', onKeyDown);
+      document.addEventListener('keyup', onKeyUp);
+      document.addEventListener('click', onClick);
+      document.addEventListener('mousemove', onMouseMove);
+      window.addEventListener('resize', onResize);
+      
+      // Keybind inputs
+      document.getElementById('buildKey').oninput = updateKeybinds;
+      document.getElementById('editKey').oninput = updateKeybinds;
+      
+      requestAnimationFrame(gameLoop);
+    }
+
+    // ======================== INPUT ========================
+    function onKeyDown(e) {
+      keys[e.code.toLowerCase()] = true;
+      if (e.code.toLowerCase() === keybinds.switch) switchPlayer();
+    }
+    
+    function onKeyUp(e) {
+      keys[e.code.toLowerCase()] = false;
+    }
+    
+    function onClick() {
+      if (!pointerLocked) {
+        document.body.requestPointerLock();
+        return;
+      }
+      
+      if (keys[Object.keys(keys).find(k => k.includes(keybinds.build.toLowerCase()))]) {
+        placeBlock();
+      } else if (keys[Object.keys(keys).find(k => k.includes(keybinds.edit.toLowerCase()))]) {
+        removeBlock();
+      } else {
+        shoot();
+      }
+    }
+    
+    function onMouseMove(e) {
+      if (!pointerLocked) return;
+      mouseX -= e.movementX * 0.002;
+      mouseY -= e.movementY * 0.002;
+      mouseY = Math.max(-Math.PI/2, Math.min(Math.PI/2, mouseY));
+    }
+    
+    function updateKeybinds() {
+      keybinds.build = document.getElementById('buildKey').value.toLowerCase();
+      keybinds.edit = document.getElementById('editKey').value.toLowerCase();
+      document.getElementById('buildInfo').textContent = `${keybinds.build.toUpperCase()}: Build`;
+      document.getElementById('editInfo').textContent = `${keybinds.edit.toUpperCase()}: Edit`;
+    }
+    
+    // ======================== PLAYER ========================
+    function updatePlayer(dt) {
+      const p = players[activePlayer];
+      const cam = camera;
+      
+      // Movement
+      const speed = 5;
+      let moveX = 0, moveZ = 0;
+      if (keys[keybinds.forward]) moveZ -= speed * dt;
+      if (keys[keybinds.back]) moveZ += speed * dt;
+      if (keys[keybinds.left]) moveX -= speed * dt;
+      if (keys[keybinds.right]) moveX += speed * dt;
+      
+      // Rotate movement to camera direction
+      const forward = new THREE.Vector3(0, 0, -1).applyQuaternion(cam.quaternion);
+      forward.y = 0; forward.normalize();
+      const right = new THREE.Vector3(1, 0, 0).applyQuaternion(cam.quaternion);
+      right.y = 0; right.normalize();
+      
+      p.x += (forward.x * moveZ + right.x * moveX);
+      p.z += (forward.z * moveZ + right.z * moveX);
+      
+      // Jump & gravity
+      if (keys[keybinds.jump] && p.onGround) p.velY = 8;
+      p.velY -= 20 * dt;
+      p.y = Math.max(0, p.y + p.velY * dt);
+      p.onGround = p.y <= 0;
+      
+      // Update camera position
+      cam.position.set(p.x, p.y + 1.8, p.z);
+      
+      // Mouse look
+      cam.rotation.order = 'YXZ';
+      cam.rotation.y = mouseX;
+      cam.rotation.x = mouseY;
+    }
+    
+    // ======================== BUILDING ========================
+    function updateBuildPreview() {
+      const raycaster = new THREE.Raycaster();
+      raycaster.setFromCamera(new THREE.Vector2(0, 0), camera);
+      
+      const intersects = raycaster.intersectObjects(blocks.map(b => b.mesh));
+      if (intersects.length > 0) {
+        const normal = intersects[0].face.normal;
+        const point = intersects[0].point;
+        buildPreview.position.copy(point).add(normal.multiplyScalar(0.5));
+        buildPreview.position.x = Math.round(buildPreview.position.x);
+        buildPreview.position.y = Math.round(buildPreview.position.y);
+        buildPreview.position.z = Math.round(buildPreview.position.z);
+        buildPreview.visible = true;
+      } else {
+        buildPreview.visible = false;
+      }
+    }
+    
+    function placeBlock() {
+      if (!buildPreview.visible) return;
+      
+      const block = new THREE.Mesh(
+        new THREE.BoxGeometry(1, 1, 1),
+        new THREE.MeshLambertMaterial({ color: Math.random() * 0xffffff })
+      );
+      block.position.copy(buildPreview.position);
+      block.castShadow = true;
+      block.receiveShadow = true;
+      scene.add(block);
+      blocks.push({ mesh: block, hp: 4 });
+    }
+    
+    function removeBlock() {
+      const raycaster = new THREE.Raycaster();
+      raycaster.setFromCamera(new THREE.Vector2(0, 0), camera);
+      
+      const intersects = raycaster.intersectObjects(blocks.map(b => b.mesh));
+      if (intersects.length > 0) {
+        const block = blocks.find(b => b.mesh === intersects[0].object);
+        if (block) {
+          scene.remove(block.mesh);
+          blocks.splice(blocks.indexOf(block), 1);
+        }
+      }
+    }
+    
+    // ======================== SHOOTING ========================
+    function shoot() {
+      const bullet = new THREE.Mesh(
+        new THREE.SphereGeometry(0.1),
+        new THREE.MeshBasicMaterial({ color: 0xffff00 })
+      );
+      bullet.position.copy(camera.position);
+      
+      const direction = new THREE.Vector3();
+      camera.getWorldDirection(direction);
+      bullet.userData.velocity = direction.multiplyScalar(30);
+      
+      scene.add(bullet);
+      bullets.push(bullet);
+    }
+    
+    function updateBullets(dt) {
+      for (let i = bullets.length - 1; i >= 0; i--) {
+        const b = bullets[i];
+        b.position.add(b.userData.velocity.clone().multiplyScalar(dt));
+        
+        // Remove if too far
+        if (b.position.distanceTo(camera.position) > 100) {
+          scene.remove(b);
+          bullets.splice(i, 1);
+          continue;
+        }
+        
+        // Hit blocks
+        const raycaster = new THREE.Raycaster(b.position, b.userData.velocity.clone().normalize());
+        const intersects = raycaster.intersectObjects(blocks.map(b => b.mesh));
+        if (intersects.length > 0) {
+          const block = blocks.find(b => b.mesh === intersects[0].object);
+          if (block) {
+            block.hp--;
+            if (block.hp <= 0) {
+              scene.remove(block.mesh);
+              blocks.splice(blocks.indexOf(block), 1);
+            }
+          }
+          scene.remove(b);
+          bullets.splice(i, 1);
+          continue;
+        }
+        
+        // Hit other player
+        const otherPlayer = players[1 - activePlayer];
+        const dist = b.position.distanceTo(new THREE.Vector3(otherPlayer.x, otherPlayer.y + 1, otherPlayer.z));
+        if (dist < 1) {
+          players[1 - activePlayer].hp -= 25;
+          scene.remove(b);
+          bullets.splice(i, 1);
+        }
+      }
+    }
+    
+    // ======================== GAME LOGIC ========================
+    function switchPlayer() {
+      activePlayer = 1 - activePlayer;
+      document.body.exitPointerLock();
+      updateUI();
+    }
+    
+    function updateUI() {
+      document.getElementById('p1hp').textContent = players[0].hp;
+      document.getElementById('p2hp').textContent = players[1].hp;
+      document.getElementById('p1score').textContent = players[0].score;
+      document.getElementById('p2score').textContent = players[1].score;
+      
+      const mode = keys[keybinds.build] ? 'BUILD' : 
+                   keys[keybinds.edit] ? 'EDIT' : 'SHOOT';
+      document.getElementById('mode').textContent = `Mode: ${mode}`;
+    }
+    
+    function gameLoop(time) {
+      const dt = Math.min(0.016, (time - (gameLoop.last || time)) / 1000);
+      gameLoop.last = time;
+      
+      // Lock pointer
+      pointerLocked = document.pointerLockElement === renderer.domElement;
+      
+      if (pointerLocked) {
+        updatePlayer(dt);
+        updateBuildPreview();
+        updateBullets(dt);
+      }
+      
+      updateUI();
+      
+      // Check win conditions
+      players.forEach((p, i) => {
+        if (p.hp <= 0) {
+          players[1-i].score++;
+          p.hp = 100;
+          p.x = (i === 0 ? -5 : 5);
+          p.z = (i === 0 ? -5 : 5);
+          p.y = 0;
+        }
+      });
+      
+      renderer.render(scene, camera);
+      requestAnimationFrame(gameLoop);
+    }
+    
+    // Resize handler
+    function onResize() {
+      camera.aspect = window.innerWidth / window.innerHeight;
+      camera.updateProjectionMatrix();
+      renderer.setSize(window.innerWidth, window.innerHeight);
+    }
+    
+    // Start game
+    init();
+  </script>
+</body>
+</html>
